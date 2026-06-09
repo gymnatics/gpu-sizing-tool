@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LLM GPU Sizing Tool</title>
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #242836;
+    --border: #2e3348; --text: #e4e6f0; --text2: #8b8fa8;
+    --accent: #6366f1; --accent2: #818cf8; --green: #22c55e;
+    --red: #ef4444; --amber: #f59e0b; --blue: #3b82f6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Inter', -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+  .app { max-width: 1400px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.5rem; font-weight: 700; margin-bottom: 4px; }
+  h1 span { color: var(--accent2); }
+  .subtitle { color: var(--text2); font-size: 0.85rem; margin-bottom: 24px; }
+  h2 { font-size: 1rem; font-weight: 600; margin-bottom: 12px; color: var(--accent2); text-transform: uppercase; letter-spacing: 0.05em; }
+  .grid { display: grid; gap: 20px; }
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+  .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+  .grid-4 { grid-template-columns: 1fr 1fr 1fr 1fr; }
+  @media (max-width: 900px) { .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .fetch-row { display: flex; gap: 8px; margin-bottom: 16px; }
+  .fetch-row input { flex: 1; }
+  input, select { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; color: var(--text); font-size: 0.9rem; width: 100%; outline: none; transition: border-color 0.2s; }
+  input:focus, select:focus { border-color: var(--accent); }
+  input[type="number"] { font-variant-numeric: tabular-nums; }
+  label { display: block; font-size: 0.78rem; color: var(--text2); margin-bottom: 4px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; }
+  .field { margin-bottom: 14px; }
+  .field-row { display: flex; gap: 12px; }
+  .field-row .field { flex: 1; }
+  button { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 9px 18px; font-size: 0.85rem; font-weight: 600; cursor: pointer; transition: background 0.2s; white-space: nowrap; }
+  button:hover { background: var(--accent2); }
+  button.secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  button.secondary:hover { background: var(--border); }
+  .toggle-row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .toggle { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .toggle .slider { position: absolute; inset: 0; background: var(--surface2); border-radius: 11px; cursor: pointer; transition: 0.2s; border: 1px solid var(--border); }
+  .toggle .slider:before { content: ''; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; background: var(--text2); border-radius: 50%; transition: 0.2s; }
+  .toggle input:checked + .slider { background: var(--accent); border-color: var(--accent); }
+  .toggle input:checked + .slider:before { transform: translateX(18px); background: #fff; }
+  .toggle-label { font-size: 0.85rem; color: var(--text); cursor: pointer; }
+  .result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 12px; }
+  .result-card { background: var(--surface2); border-radius: 10px; padding: 16px 12px; text-align: center; }
+  .result-card .value { font-size: 1.8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .result-card .label { font-size: 0.72rem; color: var(--text2); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 2px; }
+  .result-card.green .value { color: var(--green); }
+  .result-card.red .value { color: var(--red); }
+  .result-card.amber .value { color: var(--amber); }
+  .result-card.blue .value { color: var(--blue); }
+  .vram-bar { height: 28px; background: var(--surface2); border-radius: 8px; overflow: hidden; margin: 12px 0; position: relative; }
+  .vram-bar .segment { height: 100%; float: left; transition: width 0.3s; }
+  .vram-bar .seg-weights { background: var(--accent); }
+  .vram-bar .seg-kv { background: var(--blue); }
+  .vram-bar .seg-act { background: var(--amber); }
+  .vram-bar .seg-overhead { background: var(--text2); }
+  .vram-bar .seg-free { background: transparent; }
+  .vram-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text2); margin-bottom: 8px; }
+  .vram-legend span { display: flex; align-items: center; gap: 4px; }
+  .vram-legend .dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+  .status { display: inline-block; padding: 3px 10px; border-radius: 6px; font-size: 0.78rem; font-weight: 600; }
+  .status.safe { background: rgba(34,197,94,0.15); color: var(--green); }
+  .status.warning { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .status.danger { background: rgba(239,68,68,0.15); color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th { text-align: left; padding: 8px 10px; color: var(--text2); font-weight: 600; border-bottom: 1px solid var(--border); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  tr.highlight { background: rgba(99,102,241,0.1); }
+  .note { font-size: 0.78rem; color: var(--text2); margin-top: 8px; font-style: italic; }
+  .fetch-status { font-size: 0.78rem; padding: 6px 0; min-height: 24px; }
+  .fetch-status.ok { color: var(--green); }
+  .fetch-status.err { color: var(--red); }
+  .fetch-status.loading { color: var(--amber); }
+  .separator { border-top: 1px solid var(--border); margin: 20px 0; }
+  .export-row { display: flex; gap: 8px; margin-top: 12px; }
+  .arch-tag { display: inline-block; background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 0.72rem; color: var(--accent2); margin-left: 6px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1><span>LLM</span> GPU Sizing Tool</h1>
+  <p class="subtitle">Fetch model architecture from HuggingFace, configure GPU and deployment, get instant fleet estimates.</p>
+
+  <div class="grid grid-2" style="align-items:start">
+
+    <!-- COLUMN 1: MODEL -->
+    <div class="card">
+      <h2>1. Model Architecture</h2>
+      <div class="fetch-row">
+        <input type="text" id="hf-repo" placeholder="e.g. RedHatAI/Qwen3.5-9B-FP8-dynamic" value="RedHatAI/Qwen3.5-9B-FP8-dynamic">
+        <button onclick="fetchConfig()">Fetch</button>
+      </div>
+      <div id="fetch-status" class="fetch-status"></div>
+
+      <div class="field">
+        <label>Model Name</label>
+        <input type="text" id="model-name" value="Qwen3.5-9B-FP8-dynamic" readonly style="color:var(--text2)">
+      </div>
+
+      <div class="toggle-row">
+        <label class="toggle"><input type="checkbox" id="moe-toggle" onchange="onMoeToggle(); recalc()"><span class="slider"></span></label>
+        <span class="toggle-label" onclick="document.getElementById('moe-toggle').click()">Mixture of Experts (MoE)</span>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label>Total Params (B)</label>
+          <input type="number" id="total-params" value="9" step="0.1" oninput="recalc()">
+        </div>
+        <div class="field" id="active-params-field" style="opacity:0.4">
+          <label>Active Params (B)</label>
+          <input type="number" id="active-params" value="9" step="0.1" disabled oninput="recalc()">
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label>Layers</label>
+          <input type="number" id="layers" value="32" oninput="recalc()">
+        </div>
+        <div class="field">
+          <label>Attn Heads</label>
+          <input type="number" id="attn-heads" value="16" oninput="recalc()">
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label>KV Heads</label>
+          <input type="number" id="kv-heads" value="4" oninput="recalc()">
+        </div>
+        <div class="field">
+          <label>Head Dim</label>
+          <input type="number" id="head-dim" value="256" oninput="recalc()">
+        </div>
+      </div>
+
+      <div class="separator"></div>
+      <div class="toggle-row">
+        <label class="toggle"><input type="checkbox" id="detailed-layers-toggle" onchange="onDetailedToggle(); recalc()"><span class="slider"></span></label>
+        <span class="toggle-label" onclick="document.getElementById('detailed-layers-toggle').click()">Detailed layer architecture</span>
+      </div>
+
+      <!-- Simple mode -->
+      <div id="simple-layers">
+        <div class="field">
+          <label>Effective KV Layers</label>
+          <input type="number" id="eff-kv-layers" value="32" oninput="recalc()">
+          <p class="note">For sliding window / hybrid models, set to the number of full-context KV layers. Leave = Layers for standard models.</p>
+        </div>
+      </div>
+
+      <!-- Detailed mode -->
+      <div id="detailed-layers" class="hidden">
+        <div style="font-size:0.78rem; color:var(--text2); margin-bottom:10px;">Auto-detected from <code>layer_types</code> in config.json. Edit if needed.</div>
+        <div style="background:var(--surface2); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="font-size:0.78rem; font-weight:600; color:var(--green); margin-bottom:8px;">FULL ATTENTION LAYERS</div>
+          <div class="field-row">
+            <div class="field"><label>Count</label><input type="number" id="full-attn-count" value="8" oninput="recalc()"></div>
+            <div class="field"><label>KV Heads</label><input type="number" id="full-attn-kv-heads" value="4" oninput="recalc()"></div>
+            <div class="field"><label>Head Dim</label><input type="number" id="full-attn-head-dim" value="256" oninput="recalc()"></div>
+          </div>
+        </div>
+        <div style="background:var(--surface2); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="font-size:0.78rem; font-weight:600; color:var(--blue); margin-bottom:8px;">SLIDING WINDOW LAYERS</div>
+          <div class="field-row">
+            <div class="field"><label>Count</label><input type="number" id="sliding-count" value="0" oninput="recalc()"></div>
+            <div class="field"><label>KV Heads</label><input type="number" id="sliding-kv-heads" value="16" oninput="recalc()"></div>
+            <div class="field"><label>Head Dim</label><input type="number" id="sliding-head-dim" value="256" oninput="recalc()"></div>
+          </div>
+          <div class="field"><label>Window Size (tokens)</label><input type="number" id="sliding-window" value="1024" oninput="recalc()"></div>
+        </div>
+        <div style="background:var(--surface2); border-radius:8px; padding:12px;">
+          <div style="font-size:0.78rem; font-weight:600; color:var(--amber); margin-bottom:8px;">LINEAR ATTENTION LAYERS</div>
+          <div class="field-row">
+            <div class="field"><label>Count</label><input type="number" id="linear-count" value="24" oninput="recalc()"></div>
+            <div class="field"><label>State per Layer (MB)</label><input type="number" id="linear-state-mb" value="2" step="0.5" oninput="recalc()"></div>
+          </div>
+          <p class="note">Linear attention state is fixed per layer (sequence-length independent). ~1-4 MB typical.</p>
+        </div>
+      </div>
+
+      <div id="moe-fields" class="hidden">
+        <div class="separator"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Total Experts</label>
+            <input type="number" id="num-experts" value="256" oninput="recalc()">
+          </div>
+          <div class="field">
+            <label>Experts per Token</label>
+            <input type="number" id="experts-per-tok" value="8" oninput="recalc()">
+          </div>
+        </div>
+        <p class="note">From config.json: <code>num_experts</code> or <code>num_local_experts</code> or <code>n_routed_experts</code> (Total), and <code>num_experts_per_tok</code> or <code>experts_per_token</code> (Per Token). The Fetch button auto-detects all variants.</p>
+      </div>
+
+      <div class="separator"></div>
+      <div class="field-row">
+        <div class="field">
+          <label>Architecture</label>
+          <input type="text" id="arch-type" value="" readonly style="color:var(--text2); font-size:0.78rem">
+        </div>
+        <div class="field">
+          <label>Max Context</label>
+          <input type="text" id="max-ctx" value="" readonly style="color:var(--text2); font-size:0.78rem">
+        </div>
+      </div>
+    </div>
+
+    <!-- COLUMN 2: DEPLOYMENT -->
+    <div class="card">
+      <h2>2. Deployment Config</h2>
+
+      <div class="field">
+        <label>Weight Quantization</label>
+        <select id="weight-quant" onchange="recalc()">
+          <option value="0.5">NVFP4 / MXFP4 (0.5 bytes)</option>
+          <option value="1" selected>FP8 (1 byte)</option>
+          <option value="1">INT8 (1 byte)</option>
+          <option value="2">FP16 / BF16 (2 bytes)</option>
+          <option value="4">FP32 (4 bytes)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>KV Cache Precision</label>
+        <select id="kv-precision" onchange="recalc()">
+          <option value="1">FP8 (1 byte)</option>
+          <option value="2" selected>FP16 (2 bytes) — default</option>
+        </select>
+      </div>
+
+      <div class="separator"></div>
+
+      <div class="field">
+        <label>GPU Type</label>
+        <select id="gpu-type" onchange="onGpuChange(); recalc()">
+          <option value="24" data-bw="300">NVIDIA L4 (24 GB GDDR6)</option>
+          <option value="48" data-bw="864">NVIDIA L40S (48 GB GDDR6)</option>
+          <option value="40" data-bw="2039">NVIDIA A100 PCIe (40 GB HBM2e)</option>
+          <option value="80" data-bw="2039" data-name="A100">NVIDIA A100 SXM (80 GB HBM2e)</option>
+          <option value="80" data-bw="3350" data-name="H100" selected>NVIDIA H100 SXM (80 GB HBM3)</option>
+          <option value="141" data-bw="4800">NVIDIA H200 SXM (141 GB HBM3e)</option>
+          <option value="192" data-bw="8000">NVIDIA B200 (192 GB HBM3e)</option>
+          <option value="288" data-bw="8000">NVIDIA B300 (288 GB HBM3e)</option>
+          <option value="192" data-bw="5300">AMD MI300X (192 GB HBM3)</option>
+          <option value="256" data-bw="6000">AMD MI325X (256 GB HBM3e)</option>
+          <option value="custom" data-bw="3350">Custom VRAM...</option>
+        </select>
+      </div>
+
+      <div class="field" id="custom-vram-field" style="display:none">
+        <label>Custom VRAM (GB)</label>
+        <input type="number" id="custom-vram" value="80" oninput="recalc()">
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label>HBM Bandwidth (GB/s)</label>
+          <input type="number" id="gpu-bandwidth" value="3350" oninput="recalc()">
+        </div>
+        <div class="field">
+          <label>Target tok/s per user</label>
+          <input type="number" id="target-tps" value="40" oninput="recalc()">
+        </div>
+      </div>
+      <p class="note">Bandwidth auto-fills from GPU selection. Target tok/s = minimum acceptable output speed per user (40 = interactive, 15 = batch).</p>
+
+      <div class="field-row">
+        <div class="field">
+          <label>Tensor Parallelism (TP)</label>
+          <select id="tp" onchange="recalc()">
+            <option value="1" selected>1 (single GPU)</option>
+            <option value="2">2 (NVLink pair)</option>
+            <option value="4">4</option>
+            <option value="8">8 (full node)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>gpu-memory-utilization</label>
+          <input type="number" id="gpu-mem-util" value="0.90" step="0.05" min="0.1" max="1.0" oninput="recalc()">
+        </div>
+      </div>
+
+      <div class="separator"></div>
+
+      <div class="field-row">
+        <div class="field">
+          <label>Context Window (tokens)</label>
+          <input type="number" id="context" value="8192" step="1024" oninput="recalc()">
+        </div>
+        <div class="field">
+          <label>Prefix Cache Hit %</label>
+          <input type="number" id="prefix-hit" value="0" min="0" max="100" oninput="recalc()">
+        </div>
+      </div>
+
+      <div class="field">
+        <label>PA Packing Efficiency %</label>
+        <input type="number" id="pa-efficiency" value="95" min="50" max="100" oninput="recalc()">
+        <p class="note">vLLM PagedAttention allocates KV cache in fixed-size page blocks. The last page per sequence is rarely full, causing ~5% internal fragmentation. 95% is the standard default — you typically don't need to change this.</p>
+      </div>
+
+      <div class="separator"></div>
+
+      <div class="field">
+        <label>Target Concurrent Users</label>
+        <input type="number" id="target-users" value="600" oninput="recalc()">
+      </div>
+    </div>
+
+  </div>
+
+  <!-- RESULTS — full width below inputs -->
+  <div class="card" style="margin-top: 20px;">
+    <h2>3. Results</h2>
+
+    <div id="vram-status" style="margin-bottom: 10px;"></div>
+
+    <div class="vram-legend">
+      <span><span class="dot" style="background:var(--text2)"></span> Reserved (1 − gpu-mem-util)</span>
+      <span><span class="dot" style="background:var(--accent)"></span> Weights</span>
+      <span><span class="dot" style="background:var(--blue)"></span> KV Cache</span>
+      <span><span class="dot" style="background:var(--amber)"></span> Activations</span>
+      <span><span class="dot" style="background:var(--surface2); border:1px solid var(--border)"></span> Free</span>
+    </div>
+    <div class="vram-bar" id="vram-bar"></div>
+    <div id="vram-breakdown" style="font-size:0.78rem; color:var(--text2); margin-bottom: 16px;"></div>
+
+    <div style="display:flex; align-items:center; gap:16px; margin-bottom:12px;">
+      <div class="toggle-row" style="margin-bottom:0">
+        <label class="toggle"><input type="checkbox" id="realistic-toggle" onchange="recalc()"><span class="slider"></span></label>
+        <span class="toggle-label" onclick="document.getElementById('realistic-toggle').click()">Realistic (bandwidth-limited)</span>
+      </div>
+      <span id="mode-label" style="font-size:0.75rem; color:var(--text2)"></span>
+    </div>
+
+    <div class="result-grid" id="results-grid"></div>
+    <div id="bottleneck-summary" style="text-align:center; font-size:0.8rem; margin-top:10px; font-weight:500;"></div>
+  </div>
+
+  <!-- MATH + SWEEP — full width -->
+  <div class="grid grid-2" style="margin-top: 20px; align-items:start;">
+    <div class="card">
+      <h2>Step-by-Step Calculation</h2>
+      <div id="math-steps" style="font-size:0.82rem; font-family:'SF Mono',Consolas,monospace; line-height:1.8; color:var(--text2); overflow-x:auto;"></div>
+    </div>
+    <div class="card">
+      <h2>KV Headroom — Context Sweep</h2>
+      <table id="ctx-sweep-table"></table>
+      <p class="note" id="ctx-note"></p>
+
+      <div class="export-row">
+        <button class="secondary" onclick="exportMarkdown()">Export Markdown</button>
+        <button class="secondary" onclick="exportCSV()">Export CSV</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function val(id) { return parseFloat(document.getElementById(id).value) || 0; }
+function el(id) { return document.getElementById(id); }
+
+function onGpuChange() {
+  const sel = el('gpu-type');
+  const opt = sel.selectedOptions[0];
+  el('custom-vram-field').style.display = sel.value === 'custom' ? '' : 'none';
+  const bw = opt.getAttribute('data-bw');
+  if (bw) el('gpu-bandwidth').value = bw;
+}
+
+function onDetailedToggle() {
+  const on = el('detailed-layers-toggle').checked;
+  el('simple-layers').classList.toggle('hidden', on);
+  el('detailed-layers').classList.toggle('hidden', !on);
+  if (!on) {
+    el('eff-kv-layers').value = el('layers').value;
+  }
+}
+
+function onMoeToggle() {
+  const on = el('moe-toggle').checked;
+  el('moe-fields').classList.toggle('hidden', !on);
+  el('active-params-field').style.opacity = on ? '1' : '0.4';
+  el('active-params').disabled = !on;
+}
+
+function getVram() {
+  const sel = el('gpu-type');
+  if (sel.value === 'custom') return val('custom-vram');
+  return parseFloat(sel.value);
+}
+
+async function fetchConfig() {
+  const repo = el('hf-repo').value.trim();
+  if (!repo) return;
+  const status = el('fetch-status');
+  status.className = 'fetch-status loading';
+  status.textContent = 'Fetching config.json...';
+
+  try {
+    const [cfgResp, apiResp, readmeResp] = await Promise.all([
+      fetch(`https://huggingface.co/${repo}/raw/main/config.json`),
+      fetch(`https://huggingface.co/api/models/${repo}`).catch(() => null),
+      fetch(`https://huggingface.co/${repo}/raw/main/README.md`).catch(() => null)
+    ]);
+    if (!cfgResp.ok) throw new Error(`HTTP ${cfgResp.status}`);
+    const cfg = await cfgResp.json();
+
+    let exactTotalParams = null;
+    let activeParamsFromCard = null;
+
+    if (apiResp && apiResp.ok) {
+      const api = await apiResp.json();
+      if (api.safetensors && api.safetensors.total) {
+        exactTotalParams = api.safetensors.total / 1e9;
+      }
+    }
+
+    if (readmeResp && readmeResp.ok) {
+      const readme = await readmeResp.text();
+      const activeMatch = readme.match(/(\d+(?:\.\d+)?)\s*[Bb]\s+active\s+param/i)
+        || readme.match(/active\s+param[^)]*?(\d+(?:\.\d+)?)\s*[Bb]/i)
+        || readme.match(/(\d+(?:\.\d+)?)\s*[Bb]\s+active/i);
+      if (activeMatch) activeParamsFromCard = parseFloat(activeMatch[1]);
+
+      if (!exactTotalParams) {
+        const totalMatch = readme.match(/(\d+(?:\.\d+)?)\s*[Bb]\s+param/i);
+        if (totalMatch) exactTotalParams = parseFloat(totalMatch[1]);
+      }
+    }
+
+    applyConfig(cfg, repo, exactTotalParams, activeParamsFromCard);
+    status.className = 'fetch-status ok';
+    status.textContent = `Loaded from ${repo}` + (exactTotalParams ? ` (${exactTotalParams.toFixed(1)}B from safetensors)` : '');
+  } catch (e) {
+    status.className = 'fetch-status err';
+    status.textContent = `Error: ${e.message}. Check the repository path.`;
+  }
+}
+
+function applyConfig(cfg, repo, exactTotalParams, activeParamsFromCard) {
+  const tc = cfg.text_config || cfg;
+  const modelName = repo.split('/').pop() || '';
+  el('model-name').value = modelName;
+  el('arch-type').value = (cfg.architectures || ['unknown'])[0];
+
+  el('layers').value = tc.num_hidden_layers || '';
+  el('attn-heads').value = tc.num_attention_heads || '';
+  el('kv-heads').value = tc.num_key_value_heads || tc.num_attention_heads || '';
+  el('head-dim').value = tc.head_dim || (tc.hidden_size && tc.num_attention_heads ? Math.round(tc.hidden_size / tc.num_attention_heads) : '');
+  el('eff-kv-layers').value = tc.num_hidden_layers || '';
+  el('max-ctx').value = (tc.max_position_embeddings || '').toLocaleString();
+
+  const layerTypes = tc.layer_types || [];
+  const hasHybrid = layerTypes.length > 0 && new Set(layerTypes).size > 1;
+
+  // Always populate detailed fields (ready if user toggles on later)
+  if (hasHybrid) {
+    const fullCount = layerTypes.filter(t => t === 'full_attention').length;
+    const slidCount = layerTypes.filter(t => t === 'sliding_attention').length;
+    const linCount = layerTypes.filter(t => t === 'linear_attention').length;
+
+    el('full-attn-count').value = fullCount;
+    el('full-attn-kv-heads').value = tc.num_global_key_value_heads || tc.num_key_value_heads || tc.num_attention_heads || '';
+    el('full-attn-head-dim').value = tc.global_head_dim || tc.head_dim || (tc.hidden_size && tc.num_attention_heads ? Math.round(tc.hidden_size / tc.num_attention_heads) : '');
+
+    el('sliding-count').value = slidCount;
+    el('sliding-kv-heads').value = slidCount > 0 ? (tc.num_key_value_heads || '') : 0;
+    el('sliding-head-dim').value = slidCount > 0 ? (tc.head_dim || '') : 0;
+    el('sliding-window').value = tc.sliding_window || 1024;
+
+    el('linear-count').value = linCount;
+    el('linear-state-mb').value = 2;
+  } else {
+    el('full-attn-count').value = tc.num_hidden_layers || '';
+    el('full-attn-kv-heads').value = tc.num_key_value_heads || tc.num_attention_heads || '';
+    el('full-attn-head-dim').value = tc.head_dim || (tc.hidden_size && tc.num_attention_heads ? Math.round(tc.hidden_size / tc.num_attention_heads) : '');
+    el('sliding-count').value = 0;
+    el('sliding-kv-heads').value = 0;
+    el('sliding-head-dim').value = 0;
+    el('linear-count').value = 0;
+  }
+
+  // Always start in simple mode (conservative), use all layers
+  el('detailed-layers-toggle').checked = false;
+  onDetailedToggle();
+  el('eff-kv-layers').value = tc.num_hidden_layers || '';
+
+  const isMoe = !!(tc.num_experts || tc.num_local_experts || tc.n_routed_experts);
+  el('moe-toggle').checked = isMoe;
+  onMoeToggle();
+  if (isMoe) {
+    el('num-experts').value = tc.num_experts || tc.num_local_experts || tc.n_routed_experts || '';
+    el('experts-per-tok').value = tc.num_experts_per_tok || tc.experts_per_token || '';
+  }
+
+  // auto-detect params: prefer exact safetensors count > model card > name regex
+  if (exactTotalParams) {
+    el('total-params').value = exactTotalParams.toFixed(1);
+  } else {
+    const paramMatch = modelName.match(/(\d+(?:\.\d+)?)B/i);
+    if (paramMatch) el('total-params').value = paramMatch[1];
+  }
+
+  // active params: prefer model card README > name regex > estimate
+  const nameActiveMatch = modelName.match(/A(\d+(?:\.\d+)?)B/i);
+  if (activeParamsFromCard && isMoe) {
+    el('active-params').value = activeParamsFromCard;
+    const status = el('fetch-status');
+    status.className = 'fetch-status ok';
+    status.innerHTML = `Loaded from ${repo} — Active Params: ${activeParamsFromCard}B (from model card)`;
+  } else if (nameActiveMatch && isMoe) {
+    el('active-params').value = nameActiveMatch[1];
+  } else if (isMoe) {
+    const totalP = parseFloat(el('total-params').value) || 0;
+    const numExp = tc.num_experts || tc.num_local_experts || tc.n_routed_experts || 1;
+    const expPerTok = tc.num_experts_per_tok || tc.experts_per_token || 1;
+    const expertRatio = expPerTok / numExp;
+    const estimatedActive = totalP * (0.15 + 0.85 * expertRatio);
+    el('active-params').value = estimatedActive.toFixed(1);
+    const status = el('fetch-status');
+    status.className = 'fetch-status ok';
+    status.innerHTML = `Loaded from ${repo} — <span style="color:var(--amber)">Active Params estimated at ${estimatedActive.toFixed(1)}B (${expPerTok}/${numExp} experts). Check model card for exact value.</span>`;
+  } else {
+    el('active-params').value = el('total-params').value;
+  }
+
+  // auto-detect quantization
+  const qc = cfg.quantization_config;
+  if (qc) {
+    const method = qc.quant_method || '';
+    const format = qc.format || '';
+    const groups = qc.config_groups || {};
+    const firstGroup = Object.values(groups)[0] || {};
+    const wBits = firstGroup.weights?.num_bits;
+    const gFormat = firstGroup.format || format;
+
+    if (method === 'mxfp4' || gFormat.includes('nvfp4') || gFormat.includes('mxfp4')) {
+      el('weight-quant').value = '0.5';
+    } else if (wBits === 8 || gFormat.includes('float-quantized')) {
+      el('weight-quant').value = '1';
+    } else if (wBits === 4) {
+      el('weight-quant').value = '0.5';
+    }
+  }
+
+  recalc();
+}
+
+function recalc() {
+  const totalParams = val('total-params');
+  const isMoe = el('moe-toggle').checked;
+  const activeParams = isMoe ? val('active-params') : totalParams;
+  const layers = val('layers');
+  const kvHeads = val('kv-heads');
+  const headDim = val('head-dim');
+  const effKvLayers = val('eff-kv-layers');
+  const weightBytes = parseFloat(el('weight-quant').value);
+  const kvBytes = parseFloat(el('kv-precision').value);
+  const gpuVram = getVram();
+  const tp = val('tp');
+  const gpuMemUtil = val('gpu-mem-util');
+  const context = val('context');
+  const prefixHit = val('prefix-hit') / 100;
+  const paEff = val('pa-efficiency') / 100;
+  const targetUsers = val('target-users');
+
+  const totalVram = gpuVram * tp;
+  const usableVram = totalVram * gpuMemUtil;
+  const reservedVram = totalVram - usableVram;
+  const weightMem = totalParams * weightBytes;
+
+  if (weightMem > usableVram) {
+    renderOOM(usableVram, weightMem);
+    return;
+  }
+
+  const availForKV = usableVram - weightMem;
+  const kvPool = availForKV * paEff;
+
+  const effectiveCtx = context * (1 - prefixHit);
+  const detailedMode = el('detailed-layers-toggle').checked;
+
+  let kvPerUser, kvBreakdown;
+  if (detailedMode) {
+    const fullCount = val('full-attn-count');
+    const fullKvH = val('full-attn-kv-heads');
+    const fullHdDim = val('full-attn-head-dim');
+    const slidCount = val('sliding-count');
+    const slidKvH = val('sliding-kv-heads');
+    const slidHdDim = val('sliding-head-dim');
+    const slidWindow = val('sliding-window');
+    const linCount = val('linear-count');
+    const linStateMb = val('linear-state-mb');
+
+    const kvFull = 2 * fullCount * fullKvH * fullHdDim * kvBytes * effectiveCtx / 1e9;
+    const slidEffCtx = Math.min(effectiveCtx, slidWindow);
+    const kvSlid = 2 * slidCount * slidKvH * slidHdDim * kvBytes * slidEffCtx / 1e9;
+    const kvLinear = linCount * linStateMb / 1000;
+
+    kvPerUser = kvFull + kvSlid + kvLinear;
+    kvBreakdown = { kvFull, kvSlid, kvLinear, fullCount, fullKvH, fullHdDim, slidCount, slidKvH, slidHdDim, slidWindow, slidEffCtx, linCount, linStateMb };
+  } else {
+    kvPerUser = 2 * effKvLayers * kvHeads * headDim * kvBytes * effectiveCtx / 1e9;
+    kvBreakdown = null;
+  }
+
+  const actPerUser = activeParams * 0.02;
+
+  // Memory-limited users
+  let memoryLimit;
+  if (kvPerUser + actPerUser <= 0) {
+    memoryLimit = 9999;
+  } else {
+    memoryLimit = Math.floor(kvPool / (kvPerUser + actPerUser));
+  }
+  if (memoryLimit < 1) memoryLimit = 1;
+
+  // Compute/bandwidth-limited users
+  // In batched decode: weights read ONCE, but KV cache read PER user PER step
+  // per_user_tps = bandwidth / (active_weights + B × KV_per_user)
+  // Solve for B where per_user_tps = targetTps:
+  // B = (bandwidth / targetTps - active_weights) / KV_per_user
+  const bwGBs = val('gpu-bandwidth') * tp;
+  const targetTps = val('target-tps') || 40;
+  const activeWeightBytes = activeParams * weightBytes;
+  const bwBudgetPerUser = bwGBs / targetTps;
+  let computeLimit;
+  if (kvPerUser > 0) {
+    computeLimit = Math.floor((bwBudgetPerUser - activeWeightBytes) / kvPerUser);
+  } else {
+    computeLimit = 9999;
+  }
+  if (computeLimit < 1) computeLimit = 1;
+
+  const bottleneck = memoryLimit <= computeLimit ? 'memory' : 'compute';
+  const usersPerReplica = Math.max(1, Math.min(memoryLimit, computeLimit));
+
+  const replicas = Math.ceil(targetUsers / usersPerReplica);
+  const totalGPUs = replicas * tp;
+
+  const kvUsed = usersPerReplica * kvPerUser;
+  const actUsed = usersPerReplica * actPerUser;
+  const freeVram = usableVram - weightMem - kvUsed - actUsed;
+
+  renderResults({
+    totalVram, usableVram, reservedVram, weightMem, kvPool, kvPerUser, actPerUser,
+    usersPerReplica, replicas, totalGPUs, tp,
+    kvUsed, actUsed, freeVram, targetUsers,
+    effKvLayers, kvHeads, headDim, kvBytes, prefixHit, paEff,
+    context, layers, activeParams, totalParams, weightBytes,
+    gpuVram: getVram(), gpuMemUtil, effectiveCtx, availForKV,
+    detailedMode, kvBreakdown,
+    memoryLimit, computeLimit, bottleneck, bwGBs, targetTps, bwBudgetPerUser
+  });
+
+  renderCtxSweep({
+    usableVram, weightMem, paEff,
+    effKvLayers, kvHeads, headDim, kvBytes, prefixHit, actPerUser,
+    tp, targetUsers, context, detailedMode, kvBreakdown
+  });
+}
+
+function renderOOM(totalVram, weightMem) {
+  el('vram-status').innerHTML = `<span class="status danger">OUT OF MEMORY</span> — weights (${weightMem.toFixed(1)} GB) exceed total VRAM (${totalVram.toFixed(1)} GB). Increase TP or use smaller quantization.`;
+  el('vram-bar').innerHTML = `<div class="segment seg-weights" style="width:100%"></div>`;
+  el('vram-breakdown').textContent = '';
+  el('results-grid').innerHTML = '';
+  el('math-steps').innerHTML = '';
+  el('ctx-sweep-table').innerHTML = '';
+  el('ctx-note').textContent = '';
+}
+
+function renderResults(r) {
+  const pctReserved = (r.reservedVram / r.totalVram * 100);
+  const pctWeight = (r.weightMem / r.totalVram * 100);
+  const pctKV = (r.kvUsed / r.totalVram * 100);
+  const pctAct = (r.actUsed / r.totalVram * 100);
+  const pctFree = Math.max(0, (r.freeVram / r.totalVram * 100));
+
+  const safe = r.freeVram > 2;
+  const warning = r.freeVram > 0 && r.freeVram <= 2;
+
+  el('vram-status').innerHTML = safe
+    ? `<span class="status safe">SAFE</span> — ${r.freeVram.toFixed(1)} GB free within usable ${r.usableVram.toFixed(0)} GB (${r.tp > 1 ? r.tp + '× GPU, ' : ''}${r.totalVram.toFixed(0)} GB total, ${(r.gpuMemUtil*100).toFixed(0)}% util)`
+    : warning
+    ? `<span class="status warning">TIGHT</span> — only ${r.freeVram.toFixed(1)} GB free`
+    : `<span class="status danger">OVER CAPACITY</span> — reduce batch size or increase TP`;
+
+  el('vram-bar').innerHTML = `
+    <div class="segment seg-overhead" style="width:${pctReserved}%"></div>
+    <div class="segment seg-weights" style="width:${pctWeight}%"></div>
+    <div class="segment seg-kv" style="width:${pctKV}%"></div>
+    <div class="segment seg-act" style="width:${pctAct}%"></div>
+    <div class="segment seg-free" style="width:${pctFree}%"></div>`;
+
+  el('vram-breakdown').innerHTML =
+    `Reserved: ${r.reservedVram.toFixed(1)} GB · Weights: ${r.weightMem.toFixed(1)} GB · KV: ${r.kvUsed.toFixed(1)} GB · Act: ${r.actUsed.toFixed(1)} GB · Free: ${r.freeVram.toFixed(1)} GB`;
+
+  const realistic = el('realistic-toggle').checked;
+
+  const memReplicas = Math.ceil(r.targetUsers / Math.max(1, r.memoryLimit));
+  const memGPUs = memReplicas * r.tp;
+  const realReplicas = r.replicas;
+  const realGPUs = r.totalGPUs;
+
+  const showUsers = realistic ? r.usersPerReplica : r.memoryLimit;
+  const showReplicas = realistic ? realReplicas : memReplicas;
+  const showGPUs = realistic ? realGPUs : memGPUs;
+
+  if (realistic) {
+    const bnColor = r.bottleneck === 'memory' ? 'blue' : 'amber';
+    const bnLabel = r.bottleneck === 'memory' ? 'MEMORY' : 'BANDWIDTH';
+    el('mode-label').innerHTML = `Showing <strong>realistic</strong> estimate — limited by <span style="color:var(--${bnColor})">${bnLabel}</span>`;
+  } else {
+    el('mode-label').innerHTML = `Showing <strong>theoretical</strong> estimate — <span style="color:var(--blue)">memory-only</span>, no bandwidth constraint`;
+  }
+
+  let capCards = '';
+  if (realistic) {
+    const memActive = r.bottleneck === 'memory';
+    capCards = `
+      <div class="result-card" style="border:2px solid var(--blue);${memActive ? '' : 'opacity:0.5;'}"><div class="value" style="color:var(--blue)">${r.memoryLimit}</div><div class="label">Memory cap${memActive ? ' ← active' : ''}</div></div>
+      <div class="result-card" style="border:2px solid var(--amber);${!memActive ? '' : 'opacity:0.5;'}"><div class="value" style="color:var(--amber)">${r.computeLimit}</div><div class="label">Compute cap${!memActive ? ' ← active' : ''}</div></div>`;
+  }
+
+  el('results-grid').innerHTML = `
+    <div class="result-card green"><div class="value">${showUsers}</div><div class="label">Users / Replica</div></div>
+    <div class="result-card blue"><div class="value">${showReplicas}</div><div class="label">Replicas needed</div></div>
+    <div class="result-card amber"><div class="value">${showGPUs}</div><div class="label">Total GPUs</div></div>
+    <div class="result-card"><div class="value">${r.kvPerUser < 0.01 ? '<0.01' : r.kvPerUser.toFixed(2)}</div><div class="label">KV / user (GB)</div></div>
+    <div class="result-card"><div class="value">${r.kvPool.toFixed(1)}</div><div class="label">KV Pool (GB)</div></div>
+    <div class="result-card"><div class="value">${r.tp > 1 ? r.tp + '×' : '1×'}</div><div class="label">GPUs / Replica</div></div>
+    ${capCards}`;
+
+  if (realistic) {
+    el('bottleneck-summary').innerHTML =
+      `Users/Replica = min(<span style="color:var(--blue)">${r.memoryLimit} memory</span>, <span style="color:var(--amber)">${r.computeLimit} compute</span>) = <strong>${r.usersPerReplica}</strong>`;
+  } else {
+    el('bottleneck-summary').innerHTML =
+      `<span style="color:var(--text2)">Memory-only: ${r.memoryLimit} users/replica. Toggle on to see realistic: ${r.usersPerReplica} users/replica (${r.bottleneck}-limited).</span>`;
+  }
+
+  renderMath(r);
+}
+
+function renderMath(r) {
+  const hl = (v) => `<span style="color:var(--text)">${v}</span>`;
+  const eq = (v) => `<span style="color:var(--accent2)">${v}</span>`;
+  const cm = (v) => `<span style="color:var(--text2); font-style:italic">${v}</span>`;
+
+  const isMoe = el('moe-toggle').checked;
+  const gpuLabel = r.tp > 1 ? `${r.tp} × ${r.gpuVram} GB` : `${r.gpuVram} GB`;
+
+  let html = `<div style="background:var(--surface2); border-radius:8px; padding:14px; overflow-x:auto;">`;
+
+  html += `<div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 1: Weight Memory</div>`;
+  html += `  Weight Memory = Total Params × Bytes per Param<br>`;
+  html += `  Weight Memory = ${hl(r.totalParams + 'B')} × ${hl(r.weightBytes + ' bytes')} = ${eq(r.weightMem.toFixed(1) + ' GB')}<br>`;
+  if (isMoe) {
+    html += `  ${cm('(MoE: all ' + r.totalParams + 'B params loaded, not just ' + r.activeParams + 'B active)')}<br>`;
+  }
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 2: VRAM Budget (vLLM gpu-memory-utilization)</div>`;
+  if (r.tp > 1) {
+    html += `  Total VRAM = GPU VRAM × TP = ${hl(r.gpuVram + ' GB')} × ${hl(r.tp)} = ${eq(r.totalVram.toFixed(0) + ' GB')}<br>`;
+  } else {
+    html += `  Total VRAM = ${eq(r.totalVram.toFixed(0) + ' GB')} ${cm('(single GPU)')}<br>`;
+  }
+  html += `  Usable VRAM = Total × gpu-memory-utilization<br>`;
+  html += `  Usable VRAM = ${hl(r.totalVram.toFixed(0))} × ${hl(r.gpuMemUtil)} = ${eq(r.usableVram.toFixed(1) + ' GB')}  ${cm('(reserved: ' + r.reservedVram.toFixed(1) + ' GB for CUDA/runtime)')}<br>`;
+  html += `  Available for KV = Usable VRAM − Weights<br>`;
+  html += `  Available for KV = ${hl(r.usableVram.toFixed(1))} − ${hl(r.weightMem.toFixed(1))} = ${eq(r.availForKV.toFixed(1) + ' GB')}<br>`;
+  html += `  KV Pool (@ ${(r.paEff * 100).toFixed(0)}% PA eff) = ${hl(r.availForKV.toFixed(1))} × ${hl(r.paEff)} = ${eq(r.kvPool.toFixed(1) + ' GB')}<br>`;
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 3: KV Cache per User</div>`;
+  if (r.prefixHit > 0) {
+    html += `  Effective Context = ${hl(r.context)} × (1 − ${hl(r.prefixHit)}) = ${eq(r.effectiveCtx.toFixed(0) + ' tokens')}<br>`;
+  }
+
+  if (r.detailedMode && r.kvBreakdown) {
+    const b = r.kvBreakdown;
+    html += `  ${cm('Detailed layer architecture mode enabled')}<br><br>`;
+
+    if (b.fullCount > 0) {
+      html += `  <span style="color:var(--green)">Full attention (${b.fullCount} layers):</span><br>`;
+      html += `    2 × ${hl(b.fullCount)} × ${hl(b.fullKvH)} × ${hl(b.fullHdDim)} × ${hl(r.kvBytes)} × ${hl(r.effectiveCtx.toFixed(0))} ÷ 1e9 = ${eq(b.kvFull.toFixed(4) + ' GB')}<br>`;
+    }
+    if (b.slidCount > 0) {
+      html += `  <span style="color:var(--blue)">Sliding window (${b.slidCount} layers, window=${b.slidWindow}):</span><br>`;
+      html += `    2 × ${hl(b.slidCount)} × ${hl(b.slidKvH)} × ${hl(b.slidHdDim)} × ${hl(r.kvBytes)} × min(${hl(r.effectiveCtx.toFixed(0))}, ${hl(b.slidWindow)}) ÷ 1e9<br>`;
+      html += `    = 2 × ${hl(b.slidCount)} × ${hl(b.slidKvH)} × ${hl(b.slidHdDim)} × ${hl(r.kvBytes)} × ${hl(b.slidEffCtx.toFixed(0))} ÷ 1e9 = ${eq(b.kvSlid.toFixed(4) + ' GB')}<br>`;
+    }
+    if (b.linCount > 0) {
+      html += `  <span style="color:var(--amber)">Linear attention (${b.linCount} layers):</span><br>`;
+      html += `    ${hl(b.linCount)} layers × ${hl(b.linStateMb)} MB/layer = ${eq(b.kvLinear.toFixed(4) + ' GB')} ${cm('(fixed, not proportional to context)')}<br>`;
+    }
+    html += `  ─────────────────────────────<br>`;
+    html += `  Total KV per User = ${eq(r.kvPerUser.toFixed(4) + ' GB')}<br>`;
+  } else {
+    html += `  KV per User = 2 × Eff_KV_Layers × KV_Heads × Head_Dim × KV_Bytes × Context ÷ 1e9<br>`;
+    html += `  KV per User = 2 × ${hl(r.effKvLayers)} × ${hl(r.kvHeads)} × ${hl(r.headDim)} × ${hl(r.kvBytes)} × ${hl(r.effectiveCtx.toFixed(0))} ÷ 1e9<br>`;
+    const kvRaw = 2 * r.effKvLayers * r.kvHeads * r.headDim * r.kvBytes * r.effectiveCtx;
+    html += `  KV per User = ${hl(kvRaw.toLocaleString())} bytes = ${eq(r.kvPerUser.toFixed(4) + ' GB')}<br>`;
+  }
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 4: Activation Memory per User</div>`;
+  html += `  Act per User ≈ Active Params × 0.02<br>`;
+  html += `  Act per User ≈ ${hl(r.activeParams + 'B')} × 0.02 = ${eq(r.actPerUser.toFixed(3) + ' GB')}<br>`;
+  html += `  ${cm('(Rough estimate — activation memory depends on batch size, hidden dim, and layers)')}<br>`;
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 5: Memory Limit</div>`;
+  html += `  Memory per User = KV + Activation = ${hl(r.kvPerUser.toFixed(4))} + ${hl(r.actPerUser.toFixed(3))} = ${eq((r.kvPerUser + r.actPerUser).toFixed(4) + ' GB')}<br>`;
+  html += `  Memory limit = floor(KV Pool ÷ Memory per User)<br>`;
+  html += `  Memory limit = floor(${hl(r.kvPool.toFixed(1))} ÷ ${hl((r.kvPerUser + r.actPerUser).toFixed(4))}) = ${eq(r.memoryLimit + ' users')}<br>`;
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 6: Compute / Bandwidth Limit</div>`;
+  html += `  ${cm('In batched decode: weights read ONCE per step, KV cache read PER user per step')}<br>`;
+  html += `  ${cm('per_user_tps = bandwidth ÷ (active_weights + B × KV_per_user)')}<br>`;
+  html += `  ${cm('Solve for B where per_user_tps = target:')}<br><br>`;
+  html += `  Active weight size = ${hl(r.activeParams + 'B')} × ${hl(r.weightBytes + ' bytes')} = ${eq((r.activeParams * r.weightBytes).toFixed(1) + ' GB')}<br>`;
+  html += `  HBM bandwidth = ${hl((r.bwGBs).toFixed(0) + ' GB/s')}${r.tp > 1 ? ' (' + hl(val('gpu-bandwidth')) + ' × ' + hl(r.tp) + ' TP)' : ''}<br>`;
+  html += `  Target per user = ${hl(r.targetTps + ' tok/s')}<br>`;
+  html += `  BW budget per step = bandwidth ÷ target = ${hl(r.bwGBs.toFixed(0))} ÷ ${hl(r.targetTps)} = ${eq(r.bwBudgetPerUser.toFixed(1) + ' GB')}<br>`;
+  html += `  After weight read: ${hl(r.bwBudgetPerUser.toFixed(1))} − ${hl((r.activeParams * r.weightBytes).toFixed(1))} = ${eq((r.bwBudgetPerUser - r.activeParams * r.weightBytes).toFixed(1) + ' GB')} for KV reads<br>`;
+  html += `  Compute limit = floor(remaining ÷ KV per user)<br>`;
+  html += `  Compute limit = floor(${hl((r.bwBudgetPerUser - r.activeParams * r.weightBytes).toFixed(1))} ÷ ${hl(r.kvPerUser.toFixed(4))}) = ${eq(r.computeLimit + ' users')}<br>`;
+
+  const bnk = r.bottleneck === 'compute'
+    ? `<span style="color:var(--amber)">COMPUTE-LIMITED</span> (${r.computeLimit} < ${r.memoryLimit})`
+    : `<span style="color:var(--blue)">MEMORY-LIMITED</span> (${r.memoryLimit} < ${r.computeLimit})`;
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 7: Effective Users per Replica</div>`;
+  html += `  Bottleneck: ${bnk}<br>`;
+  html += `  Users per Replica = min(memory, compute) = min(${hl(r.memoryLimit)}, ${hl(r.computeLimit)}) = ${eq(r.usersPerReplica)}<br>`;
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 8: Fleet Sizing</div>`;
+  html += `  Replicas Needed = ceil(Target Users ÷ Users per Replica)<br>`;
+  html += `  Replicas Needed = ceil(${hl(r.targetUsers)} ÷ ${hl(r.usersPerReplica)}) = ${eq(r.replicas)}<br>`;
+  html += `  Total GPUs = Replicas × TP<br>`;
+  html += `  Total GPUs = ${hl(r.replicas)} × ${hl(r.tp)} = ${eq(r.totalGPUs)}<br>`;
+
+  html += `<br><div style="margin-bottom:12px; color:var(--accent2); font-weight:600; font-family:Inter,system-ui,sans-serif;">STEP 9: VRAM Verification</div>`;
+  html += `  Total VRAM:  ${hl(r.totalVram.toFixed(0) + ' GB')}<br>`;
+  html += `  Reserved:    ${hl(r.reservedVram.toFixed(1) + ' GB')} ${cm('(1 − ' + r.gpuMemUtil + ' = ' + ((1-r.gpuMemUtil)*100).toFixed(0) + '% reserved)')}<br>`;
+  html += `  Usable:      ${hl(r.usableVram.toFixed(1) + ' GB')}<br>`;
+  html += `  ─────────────────────────────<br>`;
+  html += `  Weights:     ${hl(r.weightMem.toFixed(1) + ' GB')}<br>`;
+  html += `  KV Used:     ${hl(r.usersPerReplica)} users × ${hl(r.kvPerUser.toFixed(4))} GB = ${hl(r.kvUsed.toFixed(1) + ' GB')}<br>`;
+  html += `  Activations: ${hl(r.usersPerReplica)} users × ${hl(r.actPerUser.toFixed(3))} GB = ${hl(r.actUsed.toFixed(1) + ' GB')}<br>`;
+  html += `  ─────────────────────────────<br>`;
+  html += `  Total Used:  ${eq((r.weightMem + r.kvUsed + r.actUsed).toFixed(1) + ' GB')} / ${hl(r.usableVram.toFixed(1) + ' GB')} usable<br>`;
+  html += `  Free:        ${eq(r.freeVram.toFixed(1) + ' GB')}<br>`;
+
+  html += `</div>`;
+  el('math-steps').innerHTML = html;
+}
+
+function renderCtxSweep(p) {
+  const contexts = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+  const kvPool = (p.usableVram - p.weightMem) * p.paEff;
+
+  let html = '<tr><th>Context</th><th>KV/User (GB)</th><th>Users/Replica</th><th>Replicas</th><th>Total GPUs</th></tr>';
+  for (const ctx of contexts) {
+    const effCtx = ctx * (1 - p.prefixHit);
+    let kvPU;
+    if (p.detailedMode && p.kvBreakdown) {
+      const b = p.kvBreakdown;
+      const kvFull = 2 * b.fullCount * b.fullKvH * b.fullHdDim * p.kvBytes * effCtx / 1e9;
+      const slidEffCtx = Math.min(effCtx, b.slidWindow);
+      const kvSlid = 2 * b.slidCount * b.slidKvH * b.slidHdDim * p.kvBytes * slidEffCtx / 1e9;
+      const kvLin = b.linCount * b.linStateMb / 1000;
+      kvPU = kvFull + kvSlid + kvLin;
+    } else {
+      kvPU = 2 * p.effKvLayers * p.kvHeads * p.headDim * p.kvBytes * effCtx / 1e9;
+    }
+    let upr = Math.floor(kvPool / (kvPU + p.actPerUser));
+    if (upr < 1) upr = 1;
+    const reps = Math.ceil(p.targetUsers / upr);
+    const gpus = reps * p.tp;
+    const hl = ctx === p.context ? ' class="highlight"' : '';
+    const ctxLabel = ctx >= 1024 ? (ctx / 1024) + 'K' : ctx;
+    html += `<tr${hl}><td>${ctxLabel}</td><td>${kvPU.toFixed(3)}</td><td>${upr}</td><td>${reps}</td><td>${gpus}</td></tr>`;
+  }
+  el('ctx-sweep-table').innerHTML = html;
+  el('ctx-note').textContent = `Target: ${p.targetUsers} users. Highlighted row matches your current context setting.`;
+}
+
+function exportMarkdown() {
+  const name = el('model-name').value;
+  const tp = val('tp');
+  const gpu = el('gpu-type').selectedOptions[0].textContent;
+  const ctx = val('context');
+  const users = val('target-users');
+  const gpuMemUtil = val('gpu-mem-util');
+  const gpuVram = getVram();
+  const totalVram = gpuVram * tp;
+  const usableVram = totalVram * gpuMemUtil;
+  const reservedVram = totalVram - usableVram;
+  const totalParams = val('total-params');
+  const weightBytes = parseFloat(el('weight-quant').value);
+  const weightMem = totalParams * weightBytes;
+  const availForKV = usableVram - weightMem;
+  const paEff = val('pa-efficiency') / 100;
+  const kvPool = availForKV * paEff;
+  const prefixHit = val('prefix-hit') / 100;
+  const kvBytes = parseFloat(el('kv-precision').value);
+  const isMoe = el('moe-toggle').checked;
+  const activeParams = isMoe ? val('active-params') : totalParams;
+  const actPerUser = activeParams * 0.02;
+  const detailedMode = el('detailed-layers-toggle').checked;
+
+  const effectiveCtx = ctx * (1 - prefixHit);
+  let kvPerUser;
+  if (detailedMode) {
+    const fc = val('full-attn-count'), fkv = val('full-attn-kv-heads'), fhd = val('full-attn-head-dim');
+    const sc = val('sliding-count'), skv = val('sliding-kv-heads'), shd = val('sliding-head-dim'), sw = val('sliding-window');
+    const lc = val('linear-count'), lmb = val('linear-state-mb');
+    kvPerUser = 2*fc*fkv*fhd*kvBytes*effectiveCtx/1e9 + 2*sc*skv*shd*kvBytes*Math.min(effectiveCtx,sw)/1e9 + lc*lmb/1000;
+  } else {
+    kvPerUser = 2*val('eff-kv-layers')*val('kv-heads')*val('head-dim')*kvBytes*effectiveCtx/1e9;
+  }
+  const memPerUser = kvPerUser + actPerUser;
+  const usersPerReplica = Math.max(1, Math.floor(kvPool / memPerUser));
+  const replicas = Math.ceil(users / usersPerReplica);
+  const totalGPUs = replicas * tp;
+  const kvUsed = usersPerReplica * kvPerUser;
+  const actUsed = usersPerReplica * actPerUser;
+  const freeVram = usableVram - weightMem - kvUsed - actUsed;
+
+  let md = `# GPU Sizing: ${name}\n\n`;
+
+  md += `## Configuration\n\n`;
+  md += `| Parameter | Value |\n|---|---|\n`;
+  md += `| Model | ${name} |\n`;
+  md += `| Total Params | ${totalParams}B |\n`;
+  if (isMoe) md += `| Active Params | ${activeParams}B |\n`;
+  md += `| Layers | ${val('layers')} |\n`;
+  if (detailedMode) {
+    md += `| Layer Architecture | Detailed (auto-detected) |\n`;
+    if (val('full-attn-count') > 0) md += `| Full Attention Layers | ${val('full-attn-count')} (KV heads: ${val('full-attn-kv-heads')}, head dim: ${val('full-attn-head-dim')}) |\n`;
+    if (val('sliding-count') > 0) md += `| Sliding Window Layers | ${val('sliding-count')} (KV heads: ${val('sliding-kv-heads')}, head dim: ${val('sliding-head-dim')}, window: ${val('sliding-window')}) |\n`;
+    if (val('linear-count') > 0) md += `| Linear Attention Layers | ${val('linear-count')} (~${val('linear-state-mb')} MB/layer fixed state) |\n`;
+  } else {
+    md += `| KV Heads | ${val('kv-heads')} |\n`;
+    md += `| Head Dim | ${val('head-dim')} |\n`;
+    md += `| Eff KV Layers | ${val('eff-kv-layers')} |\n`;
+  }
+  md += `| Weight Quant | ${el('weight-quant').selectedOptions[0].textContent} |\n`;
+  md += `| KV Precision | ${el('kv-precision').selectedOptions[0].textContent} |\n`;
+  md += `| GPU | ${gpu} |\n`;
+  md += `| Tensor Parallelism | ${tp} |\n`;
+  md += `| gpu-memory-utilization | ${gpuMemUtil} |\n`;
+  md += `| Context Window | ${ctx} tokens |\n`;
+  md += `| Prefix Cache Hit | ${(prefixHit*100).toFixed(0)}% |\n`;
+  md += `| PA Packing Efficiency | ${(paEff*100).toFixed(0)}% |\n`;
+  md += `| Target Concurrent Users | ${users} |\n\n`;
+
+  md += `## Results\n\n`;
+  md += `| Metric | Value |\n|---|---|\n`;
+  md += `| **Users / Replica** | **${usersPerReplica}** |\n`;
+  md += `| **Replicas Needed** | **${replicas}** |\n`;
+  md += `| **Total GPUs** | **${totalGPUs}** |\n`;
+  md += `| GPUs / Replica | ${tp} |\n`;
+  md += `| KV / User | ${kvPerUser.toFixed(4)} GB |\n`;
+  md += `| KV Pool | ${kvPool.toFixed(1)} GB |\n\n`;
+
+  md += `## VRAM Breakdown (per replica)\n\n`;
+  md += `| Component | GB | % of Total |\n|---|---:|---:|\n`;
+  md += `| Total VRAM | ${totalVram.toFixed(1)} | 100% |\n`;
+  md += `| Reserved (1 − gpu-mem-util) | ${reservedVram.toFixed(1)} | ${(reservedVram/totalVram*100).toFixed(1)}% |\n`;
+  md += `| Usable | ${usableVram.toFixed(1)} | ${(gpuMemUtil*100).toFixed(1)}% |\n`;
+  md += `| Weights | ${weightMem.toFixed(1)} | ${(weightMem/totalVram*100).toFixed(1)}% |\n`;
+  md += `| KV Cache (${usersPerReplica} users) | ${kvUsed.toFixed(1)} | ${(kvUsed/totalVram*100).toFixed(1)}% |\n`;
+  md += `| Activations (${usersPerReplica} users) | ${actUsed.toFixed(1)} | ${(actUsed/totalVram*100).toFixed(1)}% |\n`;
+  md += `| Free | ${freeVram.toFixed(1)} | ${(freeVram/totalVram*100).toFixed(1)}% |\n\n`;
+
+  md += `## Step-by-Step Calculation\n\n`;
+  md += `\`\`\`\n`;
+  md += `STEP 1: Weight Memory\n`;
+  md += `  ${totalParams}B × ${weightBytes} bytes = ${weightMem.toFixed(1)} GB\n`;
+  if (isMoe) md += `  (MoE: all ${totalParams}B loaded, ${activeParams}B active per token)\n`;
+  md += `\nSTEP 2: VRAM Budget\n`;
+  md += `  Total VRAM     = ${gpuVram} GB${tp > 1 ? ' × ' + tp + ' (TP) = ' + totalVram.toFixed(0) + ' GB' : ''}\n`;
+  md += `  Usable          = ${totalVram.toFixed(0)} × ${gpuMemUtil} = ${usableVram.toFixed(1)} GB\n`;
+  md += `  Reserved         = ${reservedVram.toFixed(1)} GB\n`;
+  md += `  Available for KV = ${usableVram.toFixed(1)} − ${weightMem.toFixed(1)} = ${availForKV.toFixed(1)} GB\n`;
+  md += `  KV Pool (${(paEff*100).toFixed(0)}% PA) = ${availForKV.toFixed(1)} × ${paEff} = ${kvPool.toFixed(1)} GB\n`;
+  md += `\nSTEP 3: KV Cache per User\n`;
+  if (prefixHit > 0) md += `  Effective context = ${ctx} × (1 − ${prefixHit}) = ${effectiveCtx.toFixed(0)} tokens\n`;
+  if (detailedMode) {
+    const fc = val('full-attn-count'), fkv = val('full-attn-kv-heads'), fhd = val('full-attn-head-dim');
+    const sc = val('sliding-count'), skv = val('sliding-kv-heads'), shd = val('sliding-head-dim'), sw = val('sliding-window');
+    const lc = val('linear-count'), lmb = val('linear-state-mb');
+    if (fc > 0) md += `  Full attn:    2 × ${fc} × ${fkv} × ${fhd} × ${kvBytes} × ${effectiveCtx.toFixed(0)} ÷ 1e9 = ${(2*fc*fkv*fhd*kvBytes*effectiveCtx/1e9).toFixed(4)} GB\n`;
+    if (sc > 0) md += `  Sliding:      2 × ${sc} × ${skv} × ${shd} × ${kvBytes} × min(${effectiveCtx.toFixed(0)}, ${sw}) ÷ 1e9 = ${(2*sc*skv*shd*kvBytes*Math.min(effectiveCtx,sw)/1e9).toFixed(4)} GB\n`;
+    if (lc > 0) md += `  Linear:       ${lc} × ${lmb} MB = ${(lc*lmb/1000).toFixed(4)} GB (fixed)\n`;
+  } else {
+    md += `  2 × ${val('eff-kv-layers')} × ${val('kv-heads')} × ${val('head-dim')} × ${kvBytes} × ${effectiveCtx.toFixed(0)} ÷ 1e9\n`;
+  }
+  md += `  KV per user   = ${kvPerUser.toFixed(4)} GB\n`;
+  md += `\nSTEP 4: Activation Memory\n`;
+  md += `  ${activeParams}B × 0.02 = ${actPerUser.toFixed(3)} GB/user\n`;
+  md += `\nSTEP 5: Users per Replica\n`;
+  md += `  Memory/user   = ${kvPerUser.toFixed(4)} + ${actPerUser.toFixed(3)} = ${memPerUser.toFixed(4)} GB\n`;
+  md += `  Users/replica  = floor(${kvPool.toFixed(1)} ÷ ${memPerUser.toFixed(4)}) = ${usersPerReplica}\n`;
+  md += `\nSTEP 6: Fleet Sizing\n`;
+  md += `  Replicas       = ceil(${users} ÷ ${usersPerReplica}) = ${replicas}\n`;
+  md += `  Total GPUs     = ${replicas} × ${tp} = ${totalGPUs}\n`;
+  md += `\`\`\`\n\n`;
+
+  md += `## Context Sweep\n\n`;
+  md += `| Context | KV/User (GB) | Users/Replica | Replicas | Total GPUs |\n`;
+  md += `|---------|-------------|--------------|----------|------------|\n`;
+  const table = el('ctx-sweep-table');
+  const rows = table.querySelectorAll('tr');
+  for (let i = 1; i < rows.length; i++) {
+    const cells = rows[i].querySelectorAll('td');
+    md += `| ${cells[0].textContent} | ${cells[1].textContent} | ${cells[2].textContent} | ${cells[3].textContent} | ${cells[4].textContent} |\n`;
+  }
+
+  const blob = new Blob([md], { type: 'text/markdown' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `gpu-sizing-${name}.md`;
+  a.click();
+}
+
+function exportCSV() {
+  const table = el('ctx-sweep-table');
+  const rows = table.querySelectorAll('tr');
+  let csv = '';
+  for (const row of rows) {
+    const cells = row.querySelectorAll('th, td');
+    csv += Array.from(cells).map(c => c.textContent).join(',') + '\n';
+  }
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `gpu-sizing-${el('model-name').value}.csv`;
+  a.click();
+}
+
+// Initialize
+recalc();
+</script>
+</body>
+</html>
