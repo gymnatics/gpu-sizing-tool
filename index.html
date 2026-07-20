@@ -152,7 +152,7 @@
         <div class="field">
           <label>Effective KV Layers</label>
           <input type="number" id="eff-kv-layers" value="32" oninput="recalc()">
-          <p class="note">For sliding window / hybrid models, set to the number of full-context KV layers. Leave = Layers for standard models.</p>
+          <p class="note">Number of layers that use standard KV cache. Auto-set to the full-attention count for hybrid models (linear attention state is not included in simple mode — use detailed mode for accurate sizing).</p>
         </div>
       </div>
 
@@ -382,7 +382,13 @@ function onDetailedToggle() {
   el('simple-layers').classList.toggle('hidden', on);
   el('detailed-layers').classList.toggle('hidden', !on);
   if (!on) {
-    el('eff-kv-layers').value = el('layers').value;
+    const linCount = parseInt(el('linear-count').value) || 0;
+    if (linCount > 0) {
+      // Hybrid model: set eff-kv-layers to full-attention count only
+      el('eff-kv-layers').value = parseInt(el('full-attn-count').value) || el('layers').value;
+    } else {
+      el('eff-kv-layers').value = el('layers').value;
+    }
   }
 }
 
@@ -490,10 +496,18 @@ function applyConfig(cfg, repo, exactTotalParams, activeParamsFromCard) {
     el('linear-count').value = 0;
   }
 
-  // Always start in simple mode (conservative), use all layers
-  el('detailed-layers-toggle').checked = false;
-  onDetailedToggle();
-  el('eff-kv-layers').value = tc.num_hidden_layers || '';
+  if (hasHybrid) {
+    // Hybrid models: auto-enable detailed mode for accurate per-layer-type KV sizing
+    el('detailed-layers-toggle').checked = true;
+    onDetailedToggle();
+    // Set simple mode eff-kv-layers to full-attention count (used if user toggles back)
+    const fullCountForSimple = layerTypes.filter(t => t === 'full_attention').length;
+    el('eff-kv-layers').value = fullCountForSimple;
+  } else {
+    el('detailed-layers-toggle').checked = false;
+    onDetailedToggle();
+    el('eff-kv-layers').value = tc.num_hidden_layers || '';
+  }
 
   const isMoe = !!(tc.num_experts || tc.num_local_experts || tc.n_routed_experts);
   el('moe-toggle').checked = isMoe;
